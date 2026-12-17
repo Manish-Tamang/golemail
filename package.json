@@ -1,0 +1,9 @@
+{
+  "name": "golemail",
+  "private": true,
+  "packageManager": "pnpm@10.0.0",
+  "scripts": {
+    "dev": "pnpm --filter @golemail/web run dev",
+    "build": "pnpm --filter @golemail/web run build"
+  }
+}
