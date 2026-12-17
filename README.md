@@ -1,47 +1,82 @@
-<p><img src="docs/logo.svg" width="64" height="64" alt=""></p>
+<div align="center">
+  <img src="docs/logo.svg" width="80" height="80" alt="Golemail logo">
+  <h1>Golemail</h1>
+  <p>Read your Gmail. Reply from your own domain.</p>
+  <p>
+    <a href="LICENSE"><img src="https://img.shields.io/github/license/Manish-Tamang/golemail?color=4f7cff" alt="MIT license"></a>
+    <img src="https://img.shields.io/badge/Android-8.0%2B-2fbf71?logo=android&logoColor=white" alt="Android 8.0+">
+    <img src="https://img.shields.io/badge/Kotlin-Compose-9b6bff?logo=kotlin&logoColor=white" alt="Kotlin and Jetpack Compose">
+    <img src="https://img.shields.io/badge/Next.js-16-000000?logo=nextdotjs&logoColor=white" alt="Next.js 16">
+    <img src="https://img.shields.io/badge/sends%20with-Resend-ff8a2a" alt="Sends with Resend">
+  </p>
+</div>
 
-# Golemail
+---
 
-A self-hosted mail client for people who forward a custom domain into Gmail.
+You forward `you@yourdomain.com` into Gmail (with Cloudflare Email Routing, say), but Gmail replies go out from the Gmail address. Golemail reads that inbox through the Gmail API and sends through [Resend](https://resend.com), so replies leave from your domain.
 
-If you use Cloudflare Email Routing (or any forwarder) to send `you@yourdomain.com` into a Gmail inbox, Gmail replies go out from the Gmail address. Golemail reads that inbox through the Gmail API and sends replies through [Resend](https://resend.com), so they leave from your own domain.
-
-Fork it, set a few environment variables, and it's yours. Nothing personal is hard-coded.
-
-```
-apps/
-  android/   Kotlin + Jetpack Compose app
-  web/       Next.js: the send API now, the web client later
-packages/    shared code (later)
-```
+It's self-hosted and forkable. Nothing personal is hard-coded.
 
 ## How it works
 
-- **Reading:** the app asks Google for the `gmail.modify` scope on the device and calls the Gmail REST API directly. The server never sees your inbox.
-- **Sending:** the app posts the message to `/api/send` on your Next.js deployment with an access key. The server checks that the From address is in `FROM_ADDRESSES` and sends through Resend. The Resend key never ships in the app.
-- **Threading:** replies carry `In-Reply-To` and `References`, so they stay in the recipient's thread.
-- **Sent copies:** after a send, the app inserts a copy into Gmail with the `SENT` label in the same thread. Gmail shows both sides of the conversation, and the app's Sent tab lists them.
-- **Privacy:** HTML mail renders with JavaScript off and remote content blocked until you tap "Show images".
+```
+Gmail API  ──read──▶  Android app  ──send──▶  apps/web (Next.js)  ──▶  Resend
+                           │
+                           └── saves a Sent copy back into the Gmail thread
+```
 
-## 1. Resend
+- Your inbox goes from Google straight to the phone. The server only sees outgoing mail.
+- Replies keep `In-Reply-To` and `References`, so threads stay intact.
+- HTML mail opens with scripts off and remote images blocked until you allow them.
 
-1. Add and verify your domain in Resend. This sets SPF and DKIM on a subdomain, so it works alongside Cloudflare Email Routing's MX records.
-2. Create an API key with **Sending access** limited to that domain.
+## Setup
 
-## 2. Server (`apps/web`)
+### 1. Resend
 
-| Variable | Example | |
-| --- | --- | --- |
-| `RESEND_API_KEY` | `re_...` | Resend sending key |
-| `ACCESS_KEY` | output of `openssl rand -base64 32` | The app's password for the server, at least 16 characters |
-| `FROM_ADDRESSES` | `hello@example.com,support@example.com` | Addresses you may send as. The first is the default. |
-| `FROM_NAME` | `Your Name` | Optional display name |
+Verify your domain in Resend. Then create an API key with sending access limited to that domain.
 
-Deploy to Vercel: import the repo, set **Root Directory** to `apps/web`, and add the variables above. Any host that runs Next.js works.
+### 2. Server
 
-Check it: `https://<your-deployment>/api/health` returns `{"ok":true}`.
+Deploy `apps/web` (on Vercel, set **Root Directory** to `apps/web`) with:
 
-For local development:
+| Variable | |
+| --- | --- |
+| `RESEND_API_KEY` | Resend sending key |
+| `ACCESS_KEY` | The app's password, 16+ characters (`openssl rand -base64 32`) |
+| `FROM_ADDRESSES` | Addresses you may send as, comma-separated. The first is the default. |
+| `FROM_NAME` | Display name (optional) |
+
+`/api/health` should return `{"ok":true}`.
+
+### 3. Google Cloud
+
+1. Create a project and enable the **Gmail API**.
+2. In **Google Auth Platform**, set up an External app, add yourself as a test user, and add the `gmail.modify` scope.
+3. Create an **Android** OAuth client with your application ID and signing key SHA-1:
+   ```bash
+   keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
+   ```
+
+In Testing mode, Google may ask you to consent again every 7 days. Publishing the app without verification stops that.
+
+### 4. Android app
+
+In `apps/android/local.properties`:
+
+```properties
+golemail.applicationId=com.yourname.golemail
+golemail.serverUrl=https://your-golemail.vercel.app
+```
+
+Then build:
+
+```bash
+cd apps/android && ./gradlew assembleDebug
+```
+
+Both values are optional. The application ID defaults to `app.golemail`, and without a server URL you enter it on first launch. For release builds, add `keystore.properties` with `storeFile`, `storePassword`, `keyAlias` and `keyPassword`, and register that key's SHA-1 too.
+
+## Development
 
 ```bash
 cp apps/web/.env.example apps/web/.env.local
@@ -51,69 +86,21 @@ cp apps/web/.env.example apps/web/.env.local
 pnpm install && pnpm dev
 ```
 
-API (all but `/api/health` need `Authorization: Bearer <ACCESS_KEY>`):
+| Endpoint | |
+| --- | --- |
+| `GET /api/health` | Status, no auth |
+| `GET /api/config` | Sender addresses and name |
+| `POST /api/send` | `{ from, to[], cc[], subject, text, html, inReplyTo, references }` |
 
-- `GET /api/health`
-- `GET /api/config` returns `{ from: string[], name: string }`
-- `POST /api/send` with `{ from, to[], cc[], subject, text, html, inReplyTo, references }` returns `{ id }`
+Everything except `/api/health` needs `Authorization: Bearer <ACCESS_KEY>`.
 
-## 3. Google Cloud (Gmail API)
+## Roadmap
 
-Each fork needs its own Google Cloud project.
-
-1. In [Google Cloud Console](https://console.cloud.google.com), create a project and enable the **Gmail API**.
-2. Under **Google Auth Platform**, set up branding (External audience). Add your Gmail address under **Audience → Test users**.
-3. Under **Data access**, add the scope `https://www.googleapis.com/auth/gmail.modify`.
-4. Create an **OAuth client** of type **Android** with your application ID (see below) and the SHA-1 of each signing key you use:
-   ```bash
-   keytool -list -v -keystore ~/.android/debug.keystore -alias androiddebugkey -storepass android
-   ```
-   No client ID goes into the code: Play services matches the app by application ID and signature.
-
-While the app is in **Testing**, Google may ask you to consent again after about 7 days. Pressing **Publish app** moves it to "In production" without verification. You'll then see an "unverified app" warning on consent, which is fine for personal use.
-
-## 4. Android app (`apps/android`)
-
-Needs JDK 17 and the Android SDK (platform 35). Android Studio works, or the command line.
-
-Put your settings in `apps/android/local.properties` (gitignored):
-
-```properties
-sdk.dir=/path/to/android/sdk
-golemail.applicationId=com.yourname.golemail
-golemail.serverUrl=https://your-golemail.vercel.app
-```
-
-Both `golemail.*` values are optional. The application ID defaults to `app.golemail`, but use your own if you'll ever install it next to someone else's build. It must match the Android OAuth client. Without `serverUrl`, you enter the URL on first launch, along with the access key.
-
-For a signed release build, create a keystore and `apps/android/keystore.properties` (gitignored):
-
-```properties
-storeFile=/path/to/golemail-release.jks
-storePassword=...
-keyAlias=golemail
-keyPassword=...
-```
-
-```bash
-cd apps/android && ./gradlew assembleRelease
-```
-
-Add the release key's SHA-1 to Google Cloud too.
-
-## Using it
-
-- **Inbox**, **@yourdomain** (only mail sent to your domain) and **Sent** tabs. Pull to refresh.
-- Opening a thread marks it read. **Archive** and **Unread** sit in the top bar.
-- **Reply** and **Reply all** pick the domain address the mail was sent to as From, and quote the original.
-
-Golemail uses whichever Google account you picked on first consent. To switch accounts, remove Golemail's access at myaccount.google.com → Security → Third-party connections, then tap **Connect Gmail** again.
-
-## Later
-
-- Web client in `apps/web` with Google sign-in in the browser.
-- New conversations started from Compose: the Sent copy in Gmail gets its own Message-ID, which differs from the one Resend sends. When the other side replies, Gmail may start a new thread. Replies inside existing threads are not affected.
-- Attachments, search, and notifications through Gmail push.
+- [ ] Web client in `apps/web`
+- [ ] Attachments
+- [ ] Search
+- [ ] Push notifications
+- [ ] One Message-ID for both the sent mail and its Gmail copy, so new conversations thread on reply
 
 ## License
 
