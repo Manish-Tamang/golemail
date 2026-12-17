@@ -15,6 +15,7 @@ import androidx.lifecycle.viewModelScope
 import app.golemail.data.Addresses
 import app.golemail.data.ConsentRequired
 import app.golemail.data.Draft
+import app.golemail.data.GLabel
 import app.golemail.data.GmailApi
 import app.golemail.data.GmailAuth
 import app.golemail.data.HttpException
@@ -22,9 +23,9 @@ import app.golemail.data.Mail
 import app.golemail.data.Mime
 import app.golemail.data.SendApi
 import app.golemail.data.SendRequest
+import app.golemail.data.ServerException
 import app.golemail.data.Settings
 import app.golemail.data.ThreadSummary
-import app.golemail.data.ServerException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -40,7 +41,22 @@ sealed interface Screen {
     data class Compose(val draft: Draft) : Screen
 }
 
-enum class Folder { Inbox, Domain, Sent }
+enum class MailboxGroup { Inboxes, System, Labels, Search }
+
+data class Mailbox(
+    val key: String,
+    val title: String,
+    val group: MailboxGroup,
+    val labelId: String? = null,
+    val query: String? = null,
+    val includeSpamTrash: Boolean = false,
+    val countLabel: String? = null,
+    val countTotal: Boolean = false,
+) {
+    val isInboxView: Boolean get() = labelId == "INBOX"
+}
+
+data class Notice(val message: String, val undo: (() -> Unit)? = null)
 
 class MailViewModel(app: Application) : AndroidViewModel(app) {
     val settings = Settings(app)
@@ -52,8 +68,16 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     val screen: Screen get() = stack.last()
     val canGoBack: Boolean get() = stack.size > 1
 
-    var folder by mutableStateOf(Folder.Inbox)
+    var mailboxes by mutableStateOf(systemMailboxes())
         private set
+    var mailbox by mutableStateOf(mailboxes.first())
+        private set
+    private var lastMailbox = mailbox
+    var counts by mutableStateOf<Map<String, GLabel>>(emptyMap())
+        private set
+    var labelNames by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+
     var threads by mutableStateOf<List<ThreadSummary>>(emptyList())
         private set
     var refreshing by mutableStateOf(false)
@@ -77,11 +101,38 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     private val consentChannel = Channel<PendingIntent>(Channel.BUFFERED)
     val consentRequests = consentChannel.receiveAsFlow()
-    private val noticeChannel = Channel<String>(Channel.BUFFERED)
+    private val noticeChannel = Channel<Notice>(Channel.BUFFERED)
     val notices = noticeChannel.receiveAsFlow()
 
     init {
-        if (settings.isConfigured) refresh()
+        if (settings.isConfigured) {
+            refresh()
+            loadLabels()
+        }
+    }
+
+    private fun systemMailboxes(): List<Mailbox> {
+        val domain = settings.domain
+        return buildList {
+            add(Mailbox("primary", "Primary", MailboxGroup.Inboxes, "INBOX", "category:primary", countLabel = "CATEGORY_PERSONAL"))
+            add(Mailbox("promotions", "Promotions", MailboxGroup.Inboxes, "INBOX", "category:promotions", countLabel = "CATEGORY_PROMOTIONS"))
+            add(Mailbox("social", "Social", MailboxGroup.Inboxes, "INBOX", "category:social", countLabel = "CATEGORY_SOCIAL"))
+            add(Mailbox("updates", "Updates", MailboxGroup.Inboxes, "INBOX", "category:updates", countLabel = "CATEGORY_UPDATES"))
+            add(Mailbox("forums", "Forums", MailboxGroup.Inboxes, "INBOX", "category:forums", countLabel = "CATEGORY_FORUMS"))
+            add(Mailbox("inbox", "All inbox", MailboxGroup.Inboxes, "INBOX", countLabel = "INBOX"))
+            if (domain.isNotBlank()) {
+                add(Mailbox("domain", "@$domain", MailboxGroup.Inboxes, "INBOX", "{to:$domain cc:$domain deliveredto:$domain}"))
+            }
+            add(Mailbox("starred", "Starred", MailboxGroup.System, "STARRED"))
+            add(Mailbox("snoozed", "Snoozed", MailboxGroup.System, query = "in:snoozed"))
+            add(Mailbox("important", "Important", MailboxGroup.System, "IMPORTANT"))
+            add(Mailbox("sent", "Sent", MailboxGroup.System, "SENT"))
+            add(Mailbox("scheduled", "Scheduled", MailboxGroup.System, query = "in:scheduled"))
+            add(Mailbox("drafts", "Drafts", MailboxGroup.System, "DRAFT", countLabel = "DRAFT", countTotal = true))
+            add(Mailbox("all", "All mail", MailboxGroup.System))
+            add(Mailbox("spam", "Spam", MailboxGroup.System, "SPAM", includeSpamTrash = true, countLabel = "SPAM"))
+            add(Mailbox("trash", "Bin", MailboxGroup.System, "TRASH", includeSpamTrash = true))
+        }
     }
 
     fun navigate(target: Screen) {
@@ -99,8 +150,8 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         stack.add(target)
     }
 
-    private fun notify(message: String) {
-        noticeChannel.trySend(message)
+    private fun notify(message: String, undo: (() -> Unit)? = null) {
+        noticeChannel.trySend(Notice(message, undo))
     }
 
     private suspend fun guarded(block: suspend () -> Unit) {
@@ -158,34 +209,63 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
 
     private suspend fun connectGmail() {
         settings.gmailAddress = gmail.profileAddress()
+        mailboxes = systemMailboxes()
+        mailbox = mailboxes.first()
         resetTo(Screen.Inbox)
         refresh()
+        loadLabels()
     }
 
-    fun selectFolder(target: Folder) {
-        if (folder == target) return
-        folder = target
+    fun loadLabels() {
+        viewModelScope.launch {
+            runCatching {
+                val labels = gmail.labels()
+                val user = labels
+                    .filter { it.type == "user" && it.labelListVisibility != "labelHide" }
+                    .sortedBy { it.name.lowercase() }
+                labelNames = labels.associate { it.id to it.name }
+                val labelBoxes = user.map {
+                    Mailbox("label:${it.id}", it.name, MailboxGroup.Labels, it.id, includeSpamTrash = false, countLabel = it.id)
+                }
+                mailboxes = systemMailboxes() + labelBoxes
+                val ids = mailboxes.mapNotNull { it.countLabel }.distinct()
+                counts = gmail.labelCounts(ids)
+            }
+        }
+    }
+
+    fun countFor(box: Mailbox): Int {
+        val label = counts[box.countLabel ?: return 0] ?: return 0
+        return if (box.countTotal) label.threadsTotal else label.threadsUnread
+    }
+
+    fun selectMailbox(target: Mailbox) {
+        if (mailbox == target) return
+        if (target.group != MailboxGroup.Search) lastMailbox = target
+        mailbox = target
         threads = emptyList()
+        hasMore = false
         refresh()
     }
 
-    private fun folderQuery(): Pair<String?, String?> {
-        val domain = settings.domain
-        return when (folder) {
-            Folder.Inbox -> "INBOX" to null
-            Folder.Domain -> "INBOX" to "{to:$domain cc:$domain deliveredto:$domain}"
-            Folder.Sent -> "SENT" to null
-        }
+    fun search(text: String) {
+        val query = text.trim()
+        if (query.isEmpty()) return
+        selectMailbox(Mailbox("search:$query", query, MailboxGroup.Search, query = query))
+    }
+
+    fun clearSearch() {
+        if (mailbox.group == MailboxGroup.Search) selectMailbox(lastMailbox)
     }
 
     fun refresh() {
         listJob?.cancel()
+        val box = mailbox
         listJob = viewModelScope.launch {
             refreshing = true
             try {
                 guarded {
-                    val (label, query) = folderQuery()
-                    val (page, token) = gmail.listThreads(label, query, null)
+                    val (page, token) = gmail.listThreads(box.labelId, box.query, null, box.includeSpamTrash)
                     threads = page
                     nextPage = token
                     hasMore = token != null
@@ -199,12 +279,12 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
     fun loadMore() {
         val token = nextPage ?: return
         if (loadingMore || listJob?.isActive == true) return
+        val box = mailbox
         listJob = viewModelScope.launch {
             loadingMore = true
             try {
                 guarded {
-                    val (label, query) = folderQuery()
-                    val (page, next) = gmail.listThreads(label, query, token)
+                    val (page, next) = gmail.listThreads(box.labelId, box.query, token, box.includeSpamTrash)
                     val known = threads.map { it.id }.toSet()
                     threads = threads + page.filter { it.id !in known }
                     nextPage = next
@@ -229,7 +309,7 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                 val mails = gmail.thread(id)
                 openMails = mails
                 if (mails.any { it.unread }) {
-                    threads = threads.map { if (it.id == id) it.copy(unread = false) else it }
+                    patchThread(id, remove = setOf("UNREAD"))
                     runCatching { gmail.modifyThread(id, remove = listOf("UNREAD")) }
                 }
             }
@@ -237,24 +317,127 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun archive(id: String) {
-        viewModelScope.launch {
-            guarded {
-                gmail.modifyThread(id, remove = listOf("INBOX"))
-                threads = threads.filterNot { it.id == id }
-                if (screen == Screen.Thread(id)) back()
-                notify("Archived")
+    private fun patchThread(id: String, add: Set<String> = emptySet(), remove: Set<String> = emptySet()) {
+        threads = threads.map {
+            if (it.id != id) return@map it
+            val labels = it.labelIds - remove + add
+            it.copy(labelIds = labels, unread = "UNREAD" in labels, starred = "STARRED" in labels)
+        }
+        openMails = openMails?.map { mail ->
+            if (mail.threadId != id) mail else {
+                val labels = (mail.labelIds - remove + add).distinct()
+                mail.copy(labelIds = labels, unread = "UNREAD" in labels)
             }
         }
     }
 
-    fun markUnread(id: String) {
+    private fun belongsHere(labels: Set<String>): Boolean {
+        val box = mailbox
+        if ("TRASH" in labels && box.key != "trash") return false
+        if ("SPAM" in labels && box.key != "spam") return false
+        val required = box.labelId ?: return true
+        return required in labels
+    }
+
+    private fun applyLabels(
+        id: String,
+        add: Set<String>,
+        remove: Set<String>,
+        message: String? = null,
+        leaveThread: Boolean = false,
+        undoable: Boolean = true,
+    ) {
+        val before = threads
+        val beforeIndex = before.indexOfFirst { it.id == id }
+        patchThread(id, add, remove)
+        val after = threads.firstOrNull { it.id == id }
+        if (after != null && !belongsHere(after.labelIds)) threads = threads.filterNot { it.id == id }
+        if (leaveThread && screen == Screen.Thread(id)) back()
         viewModelScope.launch {
             guarded {
-                gmail.modifyThread(id, add = listOf("UNREAD"))
-                threads = threads.map { if (it.id == id) it.copy(unread = true) else it }
-                if (screen == Screen.Thread(id)) back()
+                gmail.modifyThread(id, add.toList(), remove.toList())
+                if (message != null) {
+                    notify(message, if (undoable) ({ restore(id, before, beforeIndex, add, remove) }) else null)
+                }
             }
+        }
+    }
+
+    private fun restore(id: String, before: List<ThreadSummary>, index: Int, added: Set<String>, removed: Set<String>) {
+        val original = before.getOrNull(index)
+        if (original != null && threads.none { it.id == id }) {
+            threads = threads.toMutableList().apply { add(index.coerceAtMost(size), original) }
+        } else {
+            patchThread(id, removed, added)
+        }
+        viewModelScope.launch {
+            guarded { gmail.modifyThread(id, removed.toList(), added.toList()) }
+        }
+    }
+
+    fun archive(id: String) =
+        applyLabels(id, emptySet(), setOf("INBOX"), "Archived", leaveThread = true)
+
+    fun moveToInbox(id: String) =
+        applyLabels(id, setOf("INBOX"), setOf("SPAM", "TRASH"), "Moved to Inbox", leaveThread = true)
+
+    fun reportSpam(id: String) =
+        applyLabels(id, setOf("SPAM"), setOf("INBOX"), "Reported as spam", leaveThread = true)
+
+    fun notSpam(id: String) =
+        applyLabels(id, setOf("INBOX"), setOf("SPAM"), "Moved to Inbox", leaveThread = true)
+
+    fun markUnread(id: String) =
+        applyLabels(id, setOf("UNREAD"), emptySet(), leaveThread = true, undoable = false)
+
+    fun markRead(id: String) =
+        applyLabels(id, emptySet(), setOf("UNREAD"), undoable = false)
+
+    fun toggleStar(id: String) {
+        val starred = threads.firstOrNull { it.id == id }?.starred
+            ?: openMails?.any { it.threadId == id && "STARRED" in it.labelIds }
+            ?: false
+        if (starred) applyLabels(id, emptySet(), setOf("STARRED"), undoable = false)
+        else applyLabels(id, setOf("STARRED"), emptySet(), undoable = false)
+    }
+
+    fun trash(id: String) {
+        val before = threads
+        val index = before.indexOfFirst { it.id == id }
+        patchThread(id, add = setOf("TRASH"))
+        if (mailbox.key != "trash") threads = threads.filterNot { it.id == id }
+        if (screen == Screen.Thread(id)) back()
+        viewModelScope.launch {
+            guarded {
+                gmail.trashThread(id)
+                notify("Moved to Bin") {
+                    val original = before.getOrNull(index)
+                    if (original != null && threads.none { it.id == id }) {
+                        threads = threads.toMutableList().apply { add(index.coerceAtMost(size), original) }
+                    }
+                    viewModelScope.launch { guarded { gmail.untrashThread(id) } }
+                }
+            }
+        }
+    }
+
+    fun untrash(id: String) {
+        threads = threads.filterNot { it.id == id }
+        if (screen == Screen.Thread(id)) back()
+        viewModelScope.launch {
+            guarded {
+                gmail.untrashThread(id)
+                notify("Restored")
+            }
+        }
+    }
+
+    fun swipe(id: String) {
+        when {
+            mailbox.isInboxView -> archive(id)
+            mailbox.key == "trash" -> untrash(id)
+            mailbox.key == "spam" -> notSpam(id)
+            else -> trash(id)
         }
     }
 
@@ -262,9 +445,17 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
         navigate(Screen.Compose(Draft(from = settings.fromAddresses.firstOrNull().orEmpty())))
     }
 
-    fun reply(mails: List<Mail>, all: Boolean) {
+    private fun defaultTarget(mails: List<Mail>): Mail? {
         val own = settings.ownAddresses
-        val target = mails.lastOrNull { Addresses.email(it.from) !in own } ?: mails.lastOrNull() ?: return
+        return mails.lastOrNull { Addresses.email(it.from) !in own } ?: mails.lastOrNull()
+    }
+
+    fun reply(mails: List<Mail>, all: Boolean) {
+        defaultTarget(mails)?.let { reply(it, all) }
+    }
+
+    fun reply(target: Mail, all: Boolean) {
+        val own = settings.ownAddresses
         val fromMine = Addresses.email(target.from) in own
 
         val primary = if (fromMine) target.to else listOf(target.replyTo ?: target.from)
@@ -277,23 +468,15 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             target.cc.filter { Addresses.email(it) !in own && Addresses.email(it) !in toEmails }.distinctBy(Addresses::email)
         } else emptyList()
 
-        val recipients = (target.to + target.cc).map(Addresses::email)
-        val from = settings.fromAddresses.firstOrNull { it.lowercase() in recipients }
-            ?: settings.fromAddresses.firstOrNull().orEmpty()
-
         val subject = target.subject.trim().let { if (it.startsWith("re:", ignoreCase = true)) it else "Re: $it" }
         val references = listOfNotNull(target.references, target.messageId)
             .joinToString(" ").trim().ifBlank { null }
-        val quoteText = target.text
-            ?: target.html?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() }
-            ?: target.snippet
-        val quoteHtml = target.html ?: htmlFromText(quoteText)
         val sentAt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(target.date))
 
         navigate(
             Screen.Compose(
                 Draft(
-                    from = from,
+                    from = fromFor(target),
                     to = to.joinToString(", "),
                     cc = cc.joinToString(", "),
                     subject = subject,
@@ -301,12 +484,46 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
                     inReplyTo = target.messageId,
                     references = references,
                     quoteHeader = "On $sentAt, ${target.from} wrote:",
-                    quoteText = quoteText,
-                    quoteHtml = quoteHtml,
+                    quoteText = plainText(target),
+                    quoteHtml = target.html ?: htmlFromText(plainText(target)),
                 ),
             ),
         )
     }
+
+    fun forward(target: Mail) {
+        val sentAt = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(target.date))
+        val subject = target.subject.trim().let { if (it.startsWith("fwd:", ignoreCase = true)) it else "Fwd: $it" }
+        val header = buildString {
+            append("---------- Forwarded message ---------\n")
+            append("From: ${target.from}\n")
+            append("Date: $sentAt\n")
+            append("Subject: ${target.subject}\n")
+            append("To: ${target.to.joinToString(", ")}")
+            if (target.cc.isNotEmpty()) append("\nCc: ${target.cc.joinToString(", ")}")
+        }
+        navigate(
+            Screen.Compose(
+                Draft(
+                    from = fromFor(target),
+                    subject = subject,
+                    quoteHeader = header,
+                    quoteText = plainText(target),
+                    quoteHtml = target.html ?: htmlFromText(plainText(target)),
+                    forward = true,
+                ),
+            ),
+        )
+    }
+
+    private fun fromFor(target: Mail): String {
+        val recipients = (target.to + target.cc).map(Addresses::email)
+        return settings.fromAddresses.firstOrNull { it.lowercase() in recipients }
+            ?: settings.fromAddresses.firstOrNull().orEmpty()
+    }
+
+    private fun plainText(mail: Mail): String =
+        mail.text ?: mail.html?.let { Html.fromHtml(it, Html.FROM_HTML_MODE_LEGACY).toString() } ?: mail.snippet
 
     fun send(draft: Draft, includeQuote: Boolean) {
         val to = Addresses.parseInput(draft.to)
@@ -315,25 +532,30 @@ class MailViewModel(app: Application) : AndroidViewModel(app) {
             notify("Add at least one recipient")
             return
         }
-        if (draft.body.isBlank()) {
+        if (draft.body.isBlank() && !draft.forward) {
             notify("Write something first")
             return
         }
-        val quote = includeQuote && draft.quoteHeader != null
+        val quote = (includeQuote || draft.forward) && draft.quoteHeader != null
         val text = buildString {
             append(draft.body.trimEnd())
             if (quote) {
                 append("\n\n").append(draft.quoteHeader).append('\n')
-                draft.quoteText.orEmpty().trimEnd().lines().forEach { append("> ").append(it).append('\n') }
+                if (draft.forward) append('\n').append(draft.quoteText.orEmpty().trimEnd())
+                else draft.quoteText.orEmpty().trimEnd().lines().forEach { append("> ").append(it).append('\n') }
             }
         }
         val html = buildString {
             append("<div>").append(htmlFromText(draft.body.trimEnd())).append("</div>")
             if (quote) {
-                append("<br><div>").append(TextUtils.htmlEncode(draft.quoteHeader.orEmpty())).append("</div>")
-                append("<blockquote style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">")
-                append(draft.quoteHtml.orEmpty())
-                append("</blockquote>")
+                append("<br><div>").append(htmlFromText(draft.quoteHeader.orEmpty())).append("</div>")
+                if (draft.forward) {
+                    append("<br>").append(draft.quoteHtml.orEmpty())
+                } else {
+                    append("<blockquote style=\"margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex\">")
+                    append(draft.quoteHtml.orEmpty())
+                    append("</blockquote>")
+                }
             }
         }
         val request = SendRequest(
