@@ -28,9 +28,15 @@ class GmailApi(private val auth: GmailAuth) {
     suspend fun profileAddress(): String =
         AppJson.decodeFromString<GProfile>(call("GET", "/profile")).emailAddress
 
-    suspend fun listThreads(labelId: String?, query: String?, pageToken: String?): Pair<List<ThreadSummary>, String?> {
+    suspend fun listThreads(
+        labelId: String?,
+        query: String?,
+        pageToken: String?,
+        includeSpamTrash: Boolean = false,
+    ): Pair<List<ThreadSummary>, String?> {
         val params = buildList {
             add("maxResults=25")
+            if (includeSpamTrash) add("includeSpamTrash=true")
             labelId?.let { add("labelIds=${enc(it)}") }
             query?.let { add("q=${enc(it)}") }
             pageToken?.let { add("pageToken=${enc(it)}") }
@@ -56,6 +62,8 @@ class GmailApi(private val auth: GmailAuth) {
             date = last?.internalDate?.toLongOrNull() ?: 0L,
             unread = thread.messages.any { "UNREAD" in it.labelIds },
             count = thread.messages.size,
+            starred = thread.messages.any { "STARRED" in it.labelIds },
+            labelIds = thread.messages.flatMap { it.labelIds }.toSet(),
         )
     }
 
@@ -66,6 +74,26 @@ class GmailApi(private val auth: GmailAuth) {
 
     suspend fun modifyThread(id: String, add: List<String> = emptyList(), remove: List<String> = emptyList()) {
         call("POST", "/threads/$id/modify", AppJson.encodeToString(GModify(add, remove)))
+    }
+
+    suspend fun trashThread(id: String) {
+        call("POST", "/threads/$id/trash", "")
+    }
+
+    suspend fun untrashThread(id: String) {
+        call("POST", "/threads/$id/untrash", "")
+    }
+
+    suspend fun labels(): List<GLabel> =
+        AppJson.decodeFromString<GLabelList>(call("GET", "/labels")).labels
+
+    suspend fun labelCounts(ids: List<String>): Map<String, GLabel> {
+        val limit = Semaphore(6)
+        return coroutineScope {
+            ids.map { id ->
+                async { limit.withPermit { runCatching { AppJson.decodeFromString<GLabel>(call("GET", "/labels/${enc(id)}")) }.getOrNull() } }
+            }.awaitAll().filterNotNull().associateBy { it.id }
+        }
     }
 
     suspend fun insertSent(raw: ByteArray, threadId: String?) {
@@ -95,6 +123,7 @@ class GmailApi(private val auth: GmailAuth) {
             text = text?.let(::decodeBody),
             attachments = parts.filter { it.filename.isNotEmpty() }.map { it.filename },
             unread = "UNREAD" in message.labelIds,
+            labelIds = message.labelIds,
         )
     }
 

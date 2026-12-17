@@ -8,8 +8,10 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -52,7 +54,17 @@ class MainActivity : ComponentActivity() {
 private fun App(viewModel: MailViewModel) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
-        viewModel.notices.collect { snackbar.showSnackbar(it) }
+        viewModel.notices.collect { notice ->
+            snackbar.currentSnackbarData?.dismiss()
+            launch {
+                val result = snackbar.showSnackbar(
+                    message = notice.message,
+                    actionLabel = if (notice.undo != null) "Undo" else null,
+                    duration = SnackbarDuration.Short,
+                )
+                if (result == SnackbarResult.ActionPerformed) notice.undo?.invoke()
+            }
+        }
     }
     BackHandler(enabled = viewModel.canGoBack) { viewModel.back() }
     val host: @Composable () -> Unit = { SnackbarHost(snackbar) }

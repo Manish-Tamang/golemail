@@ -41,6 +41,19 @@ data class GBody(val size: Int = 0, val data: String? = null, val attachmentId: 
 data class GProfile(val emailAddress: String)
 
 @Serializable
+data class GLabelList(val labels: List<GLabel> = emptyList())
+
+@Serializable
+data class GLabel(
+    val id: String,
+    val name: String = "",
+    val type: String = "",
+    val labelListVisibility: String? = null,
+    val threadsTotal: Int = 0,
+    val threadsUnread: Int = 0,
+)
+
+@Serializable
 data class GInsert(val raw: String, val threadId: String? = null, val labelIds: List<String> = emptyList())
 
 @Serializable
@@ -72,6 +85,8 @@ data class ThreadSummary(
     val date: Long,
     val unread: Boolean,
     val count: Int,
+    val starred: Boolean,
+    val labelIds: Set<String>,
 )
 
 data class Mail(
@@ -90,6 +105,7 @@ data class Mail(
     val text: String?,
     val attachments: List<String>,
     val unread: Boolean,
+    val labelIds: List<String>,
 )
 
 data class Draft(
@@ -104,4 +120,5 @@ data class Draft(
     val quoteHeader: String? = null,
     val quoteText: String? = null,
     val quoteHtml: String? = null,
+    val forward: Boolean = false,
 )

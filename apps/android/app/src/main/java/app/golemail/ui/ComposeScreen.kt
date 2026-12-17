@@ -59,10 +59,10 @@ fun ComposeScreen(viewModel: MailViewModel, draft: Draft, snackbar: @Composable 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (draft.threadId != null) "Reply" else "New message") },
+                title = { Text(if (draft.forward) "Forward" else if (draft.threadId != null) "Reply" else "Compose") },
                 navigationIcon = {
                     IconButton(onClick = { viewModel.back() }) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Discard")
+                        Icon(Symbols.Close, contentDescription = "Discard")
                     }
                 },
                 actions = {
@@ -77,7 +77,7 @@ fun ComposeScreen(viewModel: MailViewModel, draft: Draft, snackbar: @Composable 
                                 includeQuote,
                             )
                         }) {
-                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send", tint = Brand)
+                            Icon(Symbols.Send, contentDescription = "Send", tint = Brand)
                         }
                     }
                 },
@@ -139,7 +139,7 @@ fun ComposeScreen(viewModel: MailViewModel, draft: Draft, snackbar: @Composable 
                 colors = plainColors(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             )
-            if (draft.quoteHeader != null) {
+            if (draft.quoteHeader != null && !draft.forward) {
                 Row(
                     modifier = Modifier.fillMaxWidth().clickable { includeQuote = !includeQuote }.padding(end = 16.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -147,7 +147,9 @@ fun ComposeScreen(viewModel: MailViewModel, draft: Draft, snackbar: @Composable 
                     Checkbox(checked = includeQuote, onCheckedChange = { includeQuote = it })
                     Text("Include quoted message", style = MaterialTheme.typography.bodyMedium)
                 }
-                if (includeQuote) {
+            }
+            if (draft.quoteHeader != null && (includeQuote || draft.forward)) {
+                Column {
                     Text(
                         draft.quoteHeader + "\n" + draft.quoteText.orEmpty().trim().take(1500),
                         style = MaterialTheme.typography.bodyMedium,
