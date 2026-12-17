@@ -1,3 +1,5 @@
+<p><img src="docs/logo.svg" width="64" height="64" alt=""></p>
+
 # Golemail
 
 A self-hosted mail client for people who forward a custom domain into Gmail.
