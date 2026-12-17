@@ -1,5 +1,6 @@
 package app.golemail.ui
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -36,11 +37,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.golemail.Folder
 import app.golemail.MailViewModel
+import app.golemail.R
 import app.golemail.Screen
 import app.golemail.data.ThreadSummary
 
@@ -51,7 +54,13 @@ fun InboxScreen(viewModel: MailViewModel, snackbar: @Composable () -> Unit) {
         topBar = {
             Column {
                 TopAppBar(
-                    title = { Text("Golemail") },
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(painterResource(R.drawable.ic_logo), contentDescription = null, modifier = Modifier.size(28.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("Golemail")
+                        }
+                    },
                     actions = {
                         IconButton(onClick = { viewModel.navigate(Screen.Setup) }) {
                             Icon(Icons.Filled.Settings, contentDescription = "Settings")
