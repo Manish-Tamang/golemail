@@ -1,6 +1,8 @@
 <div align="center">
-  <img src="docs/logo.svg" width="80" height="80" alt="Golemail logo">
-  <h1>Golemail</h1>
+  <h1>
+    <img src="docs/logo.svg" width="72" height="51" alt="Golemail logo"><br>
+    Golemail
+  </h1>
   <p>Read your Gmail. Reply from your own domain.</p>
   <p>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/Manish-Tamang/golemail?color=4f7cff" alt="MIT license"></a>
